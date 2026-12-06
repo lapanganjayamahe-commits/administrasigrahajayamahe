@@ -5620,11 +5620,11 @@
     let uiState = {
       activeModule: 'dashboard', // 'dashboard', 'kos', 'badminton', 'keuangan', 'user_pengeluaran'
       kosTab: 'identitas',       // 'identitas', 'kontrak', 'tagihan', 'riwayat_kos', 'layanan'
-      kontrakSortBy: 'roomNumber', // 'roomNumber' | 'name' | 'rentPrice'
-      kontrakSortDir: 'asc',       // 'asc' | 'desc'
       kosRoomFilter: 'Semua',
       kosTxTypeFilter: 'Semua',
       kosTxSearch: '',
+      kontrakSortBy: 'roomNumber',
+      kontrakSortDir: 'asc',
       badmintonTab: 'jadwal',    // 'jadwal', 'lapangan', 'kasir', 'pengeluaran_gor', 'riwayat_gor', 'member'
       badmintonTxTypeFilter: 'Semua',
       badmintonTxSearch: '',
@@ -6461,22 +6461,72 @@
     // =========================================================================
     // J. VIEW 2: MODUL SIM KOS (ADMIN CRUD)
     // =========================================================================
-    function toggleKontrakSort(column) {
-      if (uiState.kontrakSortBy === column) {
+    function toggleKontrakSort(field) {
+      if (uiState.kontrakSortBy === field) {
         uiState.kontrakSortDir = uiState.kontrakSortDir === 'asc' ? 'desc' : 'asc';
       } else {
-        uiState.kontrakSortBy = column;
+        uiState.kontrakSortBy = field;
         uiState.kontrakSortDir = 'asc';
       }
       renderApp();
     }
 
-    function getKontrakSortIcon(column) {
-      if (uiState.kontrakSortBy !== column) {
-        return `<i data-lucide="arrow-up-down" class="w-3.5 h-3.5 text-slate-400 inline ml-1"></i>`;
+    function renderSortIcon(field) {
+      if (uiState.kontrakSortBy !== field) {
+        return `<i data-lucide="chevrons-up-down" class="w-3.5 h-3.5 text-slate-400 inline-block ml-1"></i>`;
       }
-      const iconName = uiState.kontrakSortDir === 'asc' ? 'arrow-up' : 'arrow-down';
-      return `<i data-lucide="${iconName}" class="w-3.5 h-3.5 text-indigo-600 inline ml-1"></i>`;
+      const iconName = uiState.kontrakSortDir === 'asc' ? 'chevron-up' : 'chevron-down';
+      return `<i data-lucide="${iconName}" class="w-3.5 h-3.5 text-indigo-600 inline-block ml-1"></i>`;
+    }
+
+    function getSortedKontrakTenants() {
+      const checkedInTenants = appData.tenants.filter(
+        (t) => t.roomNumber && t.roomNumber !== '-'
+      );
+
+      const dir = uiState.kontrakSortDir === 'asc' ? 1 : -1;
+      const field = uiState.kontrakSortBy;
+
+      return [...checkedInTenants].sort((a, b) => {
+        if (field === 'roomNumber') {
+          return (
+            String(a.roomNumber || '').localeCompare(String(b.roomNumber || ''), 'id', {
+              numeric: true,
+              sensitivity: 'base'
+            }) * dir
+          );
+        }
+
+        if (field === 'name') {
+          return (
+            String(a.name || '').localeCompare(String(b.name || ''), 'id', {
+              sensitivity: 'base'
+            }) * dir
+          );
+        }
+
+        if (field === 'rentPrice') {
+          const priceA = Number(a.rentPrice) || 0;
+          const priceB = Number(b.rentPrice) || 0;
+          return (priceA - priceB) * dir;
+        }
+
+        if (field === 'checkIn') {
+          const dateA = a.checkIn ? new Date(a.checkIn).getTime() : 0;
+          const dateB = b.checkIn ? new Date(b.checkIn).getTime() : 0;
+          if (dateA !== dateB) {
+            return (dateA - dateB) * dir;
+          }
+          return (
+            String(a.duration || '').localeCompare(String(b.duration || ''), 'id', {
+              numeric: true,
+              sensitivity: 'base'
+            }) * dir
+          );
+        }
+
+        return 0;
+      });
     }
 
     function renderKosView() {
@@ -6616,123 +6666,105 @@
           ${
             uiState.kosTab === 'kontrak'
               ? (() => {
-                  const checkedInTenants = appData.tenants
-                    .filter((t) => t.roomNumber && t.roomNumber !== '-')
-                    .sort((a, b) => {
-                      const dir = uiState.kontrakSortDir === 'asc' ? 1 : -1;
-                      if (uiState.kontrakSortBy === 'roomNumber') {
-                        return (
-                          String(a.roomNumber || '').localeCompare(String(b.roomNumber || ''), 'id', {
-                            numeric: true,
-                            sensitivity: 'base'
-                          }) * dir
-                        );
-                      }
-                      if (uiState.kontrakSortBy === 'name') {
-                        return (
-                          String(a.name || '').localeCompare(String(b.name || ''), 'id', {
-                            sensitivity: 'base'
-                          }) * dir
-                        );
-                      }
-                      if (uiState.kontrakSortBy === 'rentPrice') {
-                        return ((Number(a.rentPrice) || 0) - (Number(b.rentPrice) || 0)) * dir;
-                      }
-                      return 0;
-                    });
-
+                  const sortedTenants = getSortedKontrakTenants();
                   return `
-                    <div class="bg-white/95 backdrop-blur-sm rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-                      <div class="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div>
-                          <h3 class="text-base font-extrabold text-slate-900">Kontrak & Check-In Penghuni</h3>
-                          <p class="text-xs text-slate-500">Klik pada kolom <strong>Nomor Kamar</strong>, <strong>Nama Penghuni</strong>, atau <strong>Tarif Sewa</strong> untuk mengurutkan data</p>
-                        </div>
-                        <button onclick="openCheckInModal()" class="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5 shadow-sm transition">
-                          <i data-lucide="user-plus" class="w-4 h-4"></i> Check-In Penghuni Baru
-                        </button>
-                      </div>
-                      <div class="overflow-x-auto">
-                        <table class="w-full text-left border-collapse text-xs">
-                          <thead>
-                            <tr class="bg-slate-50 border-b border-slate-200 font-bold uppercase text-slate-500 select-none">
-                              <th
-                                onclick="toggleKontrakSort('roomNumber')"
-                                class="py-3.5 px-4 cursor-pointer hover:bg-slate-100 hover:text-indigo-700 transition"
-                                title="Klik untuk mengurutkan berdasarkan Nomor Kamar"
-                              >
-                                Nomor Kamar ${getKontrakSortIcon('roomNumber')}
-                              </th>
-                              <th
-                                onclick="toggleKontrakSort('name')"
-                                class="py-3.5 px-4 cursor-pointer hover:bg-slate-100 hover:text-indigo-700 transition"
-                                title="Klik untuk mengurutkan berdasarkan Nama Penghuni"
-                              >
-                                Nama Penghuni ${getKontrakSortIcon('name')}
-                              </th>
-                              <th
-                                onclick="toggleKontrakSort('rentPrice')"
-                                class="py-3.5 px-4 cursor-pointer hover:bg-slate-100 hover:text-indigo-700 transition"
-                                title="Klik untuk mengurutkan berdasarkan Tarif Sewa"
-                              >
-                                Tarif Sewa ${getKontrakSortIcon('rentPrice')}
-                              </th>
-                              <th class="py-3.5 px-4">Check-In & Durasi</th>
-                              <th class="py-3.5 px-4">Status Kontrak</th>
-                              <th class="py-3.5 px-4 text-right">Aksi Admin</th>
-                            </tr>
-                          </thead>
-                          <tbody class="divide-y divide-slate-100">
-                            ${
-                              checkedInTenants.length === 0
-                                ? `<tr><td colspan="6" class="py-8 text-center text-slate-400">Belum ada penghuni yang check-in. Klik "Check-In Penghuni Baru".</td></tr>`
-                                : checkedInTenants
-                                    .map((t) => {
-                                      const periodUnit = t.rentPeriodType === 'Hari' ? '/ Hari' : '/ Bulan';
-                                      const stCls =
-                                        t.contractStatus === 'Ditandatangani'
-                                          ? 'bg-emerald-100 text-emerald-800'
-                                          : t.contractStatus === 'Menunggu Check-in'
-                                          ? 'bg-amber-100 text-amber-800'
-                                          : 'bg-slate-200 text-slate-700';
-                                      return `
-                                        <tr class="hover:bg-slate-50/80">
-                                          <td class="py-3.5 px-4">
-                                            <span class="font-extrabold text-sm text-indigo-700 block">Kamar ${t.roomNumber}</span>
-                                            <span class="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold text-[11px]">
-                                              ${appData.tenants.filter((x) => x.roomNumber === t.roomNumber).length} Penghuni
-                                            </span>
-                                          </td>
-                                          <td class="py-3.5 px-4">
-                                            <p class="font-bold text-slate-900">${t.name}</p>
-                                            <p class="font-mono text-slate-400">NIK: ${t.ktp}</p>
-                                          </td>
-                                          <td class="py-3.5 px-4">
-                                            <span class="font-extrabold text-emerald-700 text-sm">${formatRupiah(t.rentPrice || 0)}</span>
-                                            <span class="text-slate-500 font-semibold">${periodUnit}</span>
-                                          </td>
-                                          <td class="py-3.5 px-4">
-                                            <p class="font-bold text-slate-800">${formatDate(t.checkIn)}</p>
-                                            <p class="text-slate-500">Durasi: ${t.duration}</p>
-                                          </td>
-                                          <td class="py-3.5 px-4">
-                                            <span class="px-2.5 py-0.5 rounded-full font-bold ${stCls}">${t.contractStatus || 'Ditandatangani'}</span>
-                                          </td>
-                                          <td class="py-3.5 px-4 text-right space-x-1">
-                                            <button onclick="openExtendContractModal('${t.id}')" class="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg">Perpanjang</button>
-                                            <button onclick="openCheckInModal('${t.id}')" class="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-lg">Edit</button>
-                                            <button onclick="checkoutTenant('${t.id}')" class="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg">Check-Out</button>
-                                          </td>
-                                        </tr>
-                                      `;
-                                    })
-                                    .join('')
-                            }
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  `;
+              <div class="bg-white/95 backdrop-blur-sm rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+                <div class="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 class="text-base font-extrabold text-slate-900">Kontrak & Check-In Penghuni</h3>
+                    <p class="text-xs text-slate-500">Klik header kolom (Nomor Kamar, Nama Penghuni, Tarif Sewa, atau Check-In & Durasi) untuk mengurutkan data</p>
+                  </div>
+                  <button onclick="openCheckInModal()" class="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5 shadow-sm transition">
+                    <i data-lucide="user-plus" class="w-4 h-4"></i> Check-In Penghuni Baru
+                  </button>
+                </div>
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr class="bg-slate-50 border-b border-slate-200 font-bold uppercase text-slate-500 select-none">
+                        <th
+                          onclick="toggleKontrakSort('roomNumber')"
+                          class="py-3.5 px-4 cursor-pointer hover:bg-slate-100 hover:text-indigo-700 transition"
+                          title="Klik untuk mengurutkan berdasarkan Nomor Kamar"
+                        >
+                          Nomor Kamar ${renderSortIcon('roomNumber')}
+                        </th>
+                        <th
+                          onclick="toggleKontrakSort('name')"
+                          class="py-3.5 px-4 cursor-pointer hover:bg-slate-100 hover:text-indigo-700 transition"
+                          title="Klik untuk mengurutkan berdasarkan Nama Penghuni"
+                        >
+                          Nama Penghuni ${renderSortIcon('name')}
+                        </th>
+                        <th
+                          onclick="toggleKontrakSort('rentPrice')"
+                          class="py-3.5 px-4 cursor-pointer hover:bg-slate-100 hover:text-indigo-700 transition"
+                          title="Klik untuk mengurutkan berdasarkan Tarif Sewa"
+                        >
+                          Tarif Sewa ${renderSortIcon('rentPrice')}
+                        </th>
+                        <th
+                          onclick="toggleKontrakSort('checkIn')"
+                          class="py-3.5 px-4 cursor-pointer hover:bg-slate-100 hover:text-indigo-700 transition"
+                          title="Klik untuk mengurutkan berdasarkan Check-In & Durasi"
+                        >
+                          Check-In & Durasi ${renderSortIcon('checkIn')}
+                        </th>
+                        <th class="py-3.5 px-4">Status Kontrak</th>
+                        <th class="py-3.5 px-4 text-right">Aksi Admin</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                      ${
+                        sortedTenants.length === 0
+                          ? `<tr><td colspan="6" class="py-8 text-center text-slate-400">Belum ada penghuni yang check-in. Klik "Check-In Penghuni Baru".</td></tr>`
+                          : sortedTenants
+                              .map((t) => {
+                                const periodUnit = t.rentPeriodType === 'Hari' ? '/ Hari' : '/ Bulan';
+                                const stCls =
+                                  t.contractStatus === 'Ditandatangani'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : t.contractStatus === 'Menunggu Check-in'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-slate-200 text-slate-700';
+                                return `
+                                  <tr class="hover:bg-slate-50/80">
+                                    <td class="py-3.5 px-4">
+                                      <span class="font-extrabold text-sm text-indigo-700 block">Kamar ${t.roomNumber}</span>
+                                      <span class="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold text-[11px]">
+                                        ${appData.tenants.filter((x) => x.roomNumber === t.roomNumber).length} Penghuni
+                                      </span>
+                                    </td>
+                                    <td class="py-3.5 px-4">
+                                      <p class="font-bold text-slate-900">${t.name}</p>
+                                      <p class="font-mono text-slate-400">NIK: ${t.ktp}</p>
+                                    </td>
+                                    <td class="py-3.5 px-4">
+                                      <span class="font-extrabold text-emerald-700 text-sm">${formatRupiah(t.rentPrice || 0)}</span>
+                                      <span class="text-slate-500 font-semibold">${periodUnit}</span>
+                                    </td>
+                                    <td class="py-3.5 px-4">
+                                      <p class="font-bold text-slate-800">${formatDate(t.checkIn)}</p>
+                                      <p class="text-slate-500">Durasi: ${t.duration}</p>
+                                    </td>
+                                    <td class="py-3.5 px-4">
+                                      <span class="px-2.5 py-0.5 rounded-full font-bold ${stCls}">${t.contractStatus || 'Ditandatangani'}</span>
+                                    </td>
+                                    <td class="py-3.5 px-4 text-right space-x-1">
+                                      <button onclick="openExtendContractModal('${t.id}')" class="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg">Perpanjang</button>
+                                      <button onclick="openCheckInModal('${t.id}')" class="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-lg">Edit</button>
+                                      <button onclick="checkoutTenant('${t.id}')" class="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg">Check-Out</button>
+                                    </td>
+                                  </tr>
+                                `;
+                              })
+                              .join('')
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            `;
                 })()
               : ''
           }
