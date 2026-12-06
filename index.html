@@ -6479,9 +6479,69 @@
       return `<i data-lucide="${iconName}" class="w-3.5 h-3.5 text-indigo-600 inline-block ml-1"></i>`;
     }
 
+    function parseDateToTs(val) {
+      if (!val) return 0;
+      if (val instanceof Date && !isNaN(val)) {
+        return Date.UTC(val.getFullYear(), val.getMonth(), val.getDate());
+      }
+      const str = String(val).trim();
+      const dmy = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+      if (dmy) {
+        const day = Number(dmy[1]);
+        const month = Number(dmy[2]) - 1;
+        let year = Number(dmy[3]);
+        if (year < 100) year += year >= 70 ? 1900 : 2000;
+        return Date.UTC(year, month, day);
+      }
+      const ymd = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (ymd) {
+        return Date.UTC(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+      }
+      const parsed = new Date(str);
+      return isNaN(parsed.getTime()) ? 0 : parsed.getTime();
+    }
+
+    function computeContractEndTs(tenant) {
+      const startTs = parseDateToTs(tenant.checkIn);
+      if (!startTs) return 0;
+      const d = new Date(startTs);
+      const durStr = String(tenant.duration || '').trim().toLowerCase();
+      const match = durStr.match(/(\d+)\s*(hari|minggu|bulan|tahun)?/);
+      const qty = match ? Number(match[1]) : 0;
+      const unit = match && match[2] ? match[2] : String(tenant.rentPeriodType || '').toLowerCase();
+
+      if (unit.startsWith('hari')) {
+        d.setUTCDate(d.getUTCDate() + qty);
+      } else if (unit.startsWith('minggu')) {
+        d.setUTCDate(d.getUTCDate() + qty * 7);
+      } else if (unit.startsWith('tahun')) {
+        d.setUTCFullYear(d.getUTCFullYear() + qty);
+      } else if (unit.startsWith('bulan')) {
+        d.setUTCMonth(d.getUTCMonth() + qty);
+      }
+      return d.getTime();
+    }
+
+    function formatDateDDMMYY(dateStr) {
+      const ts = parseDateToTs(dateStr);
+      if (!ts) return '-';
+      const d = new Date(ts);
+      const dd = String(d.getUTCDate()).padStart(2, '0');
+      const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const yy = String(d.getUTCFullYear()).slice(-2);
+      return `${dd}/${mm}/${yy}`;
+    }
+
+    function isActiveRoomOccupant(tenant, roomNumber) {
+      if (!tenant || !roomNumber || roomNumber === '-') return false;
+      const sameRoom = String(tenant.roomNumber || '').trim() === String(roomNumber).trim();
+      const notCheckedOut = tenant.contractStatus !== 'Check-Out' && tenant.checkedOut !== true;
+      return sameRoom && notCheckedOut;
+    }
+
     function getSortedKontrakTenants() {
       const checkedInTenants = appData.tenants.filter(
-        (t) => t.roomNumber && t.roomNumber !== '-'
+        (t) => t.roomNumber && t.roomNumber !== '-' && t.contractStatus !== 'Check-Out' && t.checkedOut !== true
       );
 
       const dir = uiState.kontrakSortDir === 'asc' ? 1 : -1;
@@ -6512,10 +6572,15 @@
         }
 
         if (field === 'checkIn') {
-          const dateA = a.checkIn ? new Date(a.checkIn).getTime() : 0;
-          const dateB = b.checkIn ? new Date(b.checkIn).getTime() : 0;
+          const dateA = parseDateToTs(a.checkIn);
+          const dateB = parseDateToTs(b.checkIn);
           if (dateA !== dateB) {
             return (dateA - dateB) * dir;
+          }
+          const endA = computeContractEndTs(a);
+          const endB = computeContractEndTs(b);
+          if (endA !== endB) {
+            return (endA - endB) * dir;
           }
           return (
             String(a.duration || '').localeCompare(String(b.duration || ''), 'id', {
@@ -6744,7 +6809,7 @@
                                       <span class="text-slate-500 font-semibold">${periodUnit}</span>
                                     </td>
                                     <td class="py-3.5 px-4">
-                                      <p class="font-bold text-slate-800">${formatDate(t.checkIn)}</p>
+                                      <p class="font-bold text-slate-800">${formatDateDDMMYY(t.checkIn)}</p>
                                       <p class="text-slate-500">Durasi: ${t.duration}</p>
                                     </td>
                                     <td class="py-3.5 px-4">
@@ -8561,6 +8626,14 @@
 
       const defaultAmount = Number(tenant.rentPrice) || 1500000;
       const defaultMethod = 'Transfer BCA';
+      const activeRoommates = isActiveRoomOccupant(tenant, tenant.roomNumber)
+        ? appData.tenants.filter((x) => x.id !== tenant.id && isActiveRoomOccupant(x, tenant.roomNumber))
+        : [];
+      const roommateNotice = activeRoommates.length > 0
+        ? `<div class="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800 text-[11px]">
+            <strong>Sinkronisasi Penghuni Sekamar:</strong> Penghuni aktif lain di Kamar ${tenant.roomNumber} (<strong>${activeRoommates.map((r) => r.name).join(', ')}</strong>) akan otomatis ikut diperpanjang.
+          </div>`
+        : '';
 
       openModal(`
         <form onsubmit="saveExtendContract(event, '${tenant.id}')" class="space-y-4 text-xs">
@@ -8576,10 +8649,12 @@
             </button>
           </div>
 
+          ${roommateNotice}
+
           <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-2 gap-2">
             <div>
               <span class="text-slate-500 block">Kontrak Sebelumnya:</span>
-              <strong class="text-slate-800">${formatDate(tenant.checkIn)} (${tenant.duration})</strong>
+              <strong class="text-slate-800">${formatDateDDMMYY(tenant.checkIn)} (${tenant.duration})</strong>
             </div>
             <div>
               <span class="text-slate-500 block">Tarif Sewa Dasar:</span>
@@ -8668,20 +8743,38 @@
       const payStatus = document.getElementById('ext-pay-status').value;
       const payMethod = document.getElementById('ext-pay-method').value;
 
-      // 1. Perbarui masa kontrak penghuni
-      tenant.checkIn = startDate;
-      tenant.duration = duration;
-      tenant.contractStatus = 'Ditandatangani';
-      if (!tenant.extensionHistory) tenant.extensionHistory = [];
-      tenant.extensionHistory.push({
-        extendedAt: TODAY,
-        startDate,
-        duration,
-        amount: payAmount,
-        paidDate: payStatus === 'Belum Bayar' ? '' : payDate,
-        status: payStatus,
-        method: payMethod
-      });
+      const applyExtensionToTenant = (person) => {
+        person.checkIn = startDate;
+        person.duration = duration;
+        person.contractStatus = 'Ditandatangani';
+        if (!person.extensionHistory) person.extensionHistory = [];
+        person.extensionHistory.push({
+          extendedAt: TODAY,
+          startDate,
+          duration,
+          amount: payAmount,
+          paidDate: payStatus === 'Belum Bayar' ? '' : payDate,
+          status: payStatus,
+          method: payMethod
+        });
+      };
+
+      // 1. Perbarui masa kontrak penghuni utama
+      applyExtensionToTenant(tenant);
+
+      // 1b. Sinkronisasi penghuni lain yang masih aktif sekamar (belum check-out)
+      const roomNum = tenant.roomNumber;
+      const syncedRoommates = [];
+      if (roomNum && roomNum !== '-' && isActiveRoomOccupant(tenant, roomNum)) {
+        appData.tenants.forEach((other) => {
+          if (other.id !== tenant.id && isActiveRoomOccupant(other, roomNum)) {
+            applyExtensionToTenant(other);
+            syncedRoommates.push(other.name);
+          }
+        });
+      }
+
+      const displayNames = [tenant.name, ...syncedRoommates].join(' & ');
 
       // 2. Buat catatan di Tagihan & Pembayaran Sewa Kos
       const paidVal = payStatus === 'Belum Bayar' ? 0 : payAmount;
@@ -8690,10 +8783,10 @@
 
       appData.invoices.unshift({
         id: invId,
-        tenantName: tenant.name,
+        tenantName: displayNames,
         phone: tenant.phone && tenant.phone !== '-' ? tenant.phone : '6281234567890',
         roomNumber: tenant.roomNumber,
-        period: `Perpanjangan (${duration} mulai ${formatDate(startDate)})`,
+        period: `Perpanjangan (${duration} mulai ${formatDateDDMMYY(startDate)})`,
         dueDate: startDate,
         paidDate: paidVal > 0 ? payDate : '',
         amount: totalBill,
@@ -8712,7 +8805,7 @@
           type: 'Pemasukan',
           category: 'Pendapatan Sewa Kos',
           account: 'Pendapatan Sewa Kos',
-          description: `Perpanjangan Kontrak Kamar ${tenant.roomNumber} (${tenant.name}) - ${duration}`,
+          description: `Perpanjangan Kontrak Kamar ${tenant.roomNumber} (${displayNames}) - ${duration}`,
           amount: paidVal,
           paymentMethod: payMethod
         });
@@ -8721,7 +8814,13 @@
       saveData();
       closeModal();
       renderApp();
-      showToast(`Kontrak ${tenant.name} berhasil diperpanjang (${duration})!`);
+      if (syncedRoommates.length > 0) {
+        showToast(
+          `Kontrak ${tenant.name} diperpanjang (${duration}) & otomatis menyamakan ${syncedRoommates.join(', ')} di Kamar ${roomNum}!`
+        );
+      } else {
+        showToast(`Kontrak ${tenant.name} berhasil diperpanjang (${duration})!`);
+      }
     }
 
     function openCheckInModal(tenantId = null) {
@@ -9176,12 +9275,25 @@
       if (!requireAdmin()) return;
       const t = appData.tenants.find((x) => x.id === tenantId);
       if (!t) return;
+      const prevRoom = t.roomNumber;
       appData.tenants = appData.tenants.filter((x) => x.id !== tenantId);
-      appData.rooms = appData.rooms.map((r) =>
-        r.number === t.roomNumber ? { ...r, status: 'Kosong', tenantId: null } : r
-      );
+
+      if (prevRoom && prevRoom !== '-') {
+        const remainingActive = appData.tenants.filter((x) => isActiveRoomOccupant(x, prevRoom));
+        if (remainingActive.length === 0) {
+          appData.rooms = appData.rooms.map((r) =>
+            String(r.number) === String(prevRoom) ? { ...r, status: 'Kosong', tenantId: null } : r
+          );
+        }
+      }
+
       saveData();
-      showToast(`Penghuni ${t.name} telah check-out. Kamar ${t.roomNumber} kembali Kosong.`);
+      const stillOccupied = prevRoom && prevRoom !== '-' && appData.tenants.some((x) => isActiveRoomOccupant(x, prevRoom));
+      showToast(
+        stillOccupied
+          ? `Penghuni ${t.name} telah check-out dari Kamar ${prevRoom}.`
+          : `Penghuni ${t.name} telah check-out. Kamar ${prevRoom} kembali Kosong.`
+      );
       renderApp();
     }
 
