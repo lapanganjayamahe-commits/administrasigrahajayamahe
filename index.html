@@ -6940,6 +6940,7 @@
     }
 
     function renderKosView() {
+      ensureInvoiceHybridTables();
       return `
         <div class="space-y-6">
           <div class="bg-white/90 backdrop-blur-sm p-2 rounded-2xl border border-slate-200/80 shadow-sm flex flex-wrap gap-2">
@@ -7217,12 +7218,12 @@
                   <table class="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr class="bg-slate-50 border-b border-slate-200 font-bold uppercase text-slate-500">
-                        <th class="py-3.5 px-4">Invoice & Jatuh Tempo</th>
+                        <th class="py-3.5 px-4">ID Tagihan & Kontrak</th>
                         <th class="py-3.5 px-4">Kamar & Penghuni</th>
-                        <th class="py-3.5 px-4">Tarif Kamar</th>
-                        <th class="py-3.5 px-4">Terbayar</th>
-                        <th class="py-3.5 px-4">Tanggal Pembayaran</th>
-                        <th class="py-3.5 px-4">Status</th>
+                        <th class="py-3.5 px-4">Total Tagihan</th>
+                        <th class="py-3.5 px-4">Terbayar & Sisa</th>
+                        <th class="py-3.5 px-4">Riwayat Patungan / Bayar</th>
+                        <th class="py-3.5 px-4">Status Lunas</th>
                         <th class="py-3.5 px-4 text-right">Aksi Admin</th>
                       </tr>
                     </thead>
@@ -7235,57 +7236,66 @@
                           const displayNames =
                             roomTenants.length > 0 ? roomTenants.map((t) => t.name).join(' & ') : inv.tenantName;
                           const occCount = roomTenants.length || 1;
+                          const totalTagihan = Number(inv.total_tagihan ?? inv.amount ?? 0);
+                          const sisaTagihan = Number(inv.sisa_tagihan ?? Math.max(0, totalTagihan - Number(inv.paidAmount || 0)));
+                          const payRows = (appData.invoicePayments || []).filter((p) => p.id_tagihan === (inv.id_tagihan || inv.id));
+                          const isLunas = inv.status_lunas === 'LUNAS' || sisaTagihan === 0;
                           const waMsg = encodeURIComponent(
-                            `Halo Kak ${displayNames}, tagihan sewa Kamar ${inv.roomNumber} (${inv.period}) sebesar ${formatRupiah(
-                              inv.amount - inv.paidAmount
+                            `Halo Kak ${displayNames}, tagihan sewa Kamar ${inv.roomNumber} (${inv.period}) sisa ${formatRupiah(
+                              sisaTagihan
                             )} jatuh tempo ${formatDate(inv.dueDate)}. Terima kasih.`
                           );
                           return `
                             <tr class="hover:bg-slate-50">
                               <td class="py-3.5 px-4">
-                                <p class="font-mono font-bold text-slate-900">${inv.id}</p>
-                                <p class="text-[11px] text-slate-500 mt-0.5">Jatuh Tempo: ${formatDate(inv.dueDate)}</p>
+                                <p class="font-mono font-bold text-slate-900">${inv.id_tagihan || inv.id}</p>
+                                <p class="text-[10px] font-mono font-bold text-indigo-600 mt-0.5">Kontrak: ${inv.id_kontrak || '-'}</p>
+                                <p class="text-[11px] text-slate-500 mt-0.5">Tempo: ${formatDate(inv.dueDate)}</p>
                               </td>
                               <td class="py-3.5 px-4">
                                 <div class="flex flex-wrap items-center gap-1.5">
                                   <span class="font-extrabold text-indigo-700">Kamar ${inv.roomNumber}</span>
                                   <span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold text-[10px]">
-                                    ${occCount} Penghuni • Tarif 1 Kamar
+                                    ${occCount} Penghuni • 1 Tagihan Kamar
                                   </span>
                                 </div>
                                 <p class="font-bold text-slate-800 mt-0.5">${displayNames}</p>
                                 <p class="text-[11px] text-slate-400">${inv.period}</p>
                               </td>
-                              <td class="py-3.5 px-4 font-bold text-slate-900">${formatRupiah(inv.amount)}</td>
-                              <td class="py-3.5 px-4 font-bold text-emerald-700">${formatRupiah(inv.paidAmount)}</td>
+                              <td class="py-3.5 px-4 font-bold text-slate-900">${formatRupiah(totalTagihan)}</td>
+                              <td class="py-3.5 px-4">
+                                <span class="font-bold text-emerald-700 block">Masuk: ${formatRupiah(inv.paidAmount)}</span>
+                                <span class="font-bold ${sisaTagihan > 0 ? 'text-rose-600' : 'text-slate-400'} text-[11px] block mt-0.5">
+                                  Sisa: ${formatRupiah(sisaTagihan)}
+                                </span>
+                              </td>
                               <td class="py-3.5 px-4">
                                 ${
-                                  inv.paidDate
-                                    ? `<span class="font-bold text-slate-800 block">${formatDate(inv.paidDate)}</span>
-                                       <span class="text-[11px] text-slate-500">${inv.method && inv.method !== '-' ? inv.method : 'Transfer'}</span>`
-                                    : inv.paidAmount > 0
-                                    ? `<span class="font-bold text-slate-800 block">${formatDate(inv.dueDate)}</span>
-                                       <span class="text-[11px] text-slate-500">${inv.method && inv.method !== '-' ? inv.method : 'Transfer'}</span>`
-                                    : `<span class="text-slate-400 italic">Belum dibayar</span>`
+                                  payRows.length > 0
+                                    ? `<button type="button" onclick="openSettleKosModal('${inv.id_tagihan || inv.id}')" class="text-left group">
+                                         <span class="font-bold text-indigo-700 group-hover:underline block">${payRows.length}x Transaksi Patungan</span>
+                                         <span class="text-[11px] text-slate-500 block">Terakhir: ${formatDate(inv.paidDate)} (${payRows[payRows.length - 1].dibayar_oleh})</span>
+                                       </button>`
+                                    : `<span class="text-slate-400 italic">Belum ada pembayaran</span>`
                                 }
                               </td>
                               <td class="py-3.5 px-4">
-                                <span class="px-2.5 py-0.5 rounded-full font-bold ${
-                                  inv.status === 'Lunas'
+                                <span class="px-2.5 py-0.5 rounded-full font-extrabold text-[11px] ${
+                                  isLunas
                                     ? 'bg-emerald-100 text-emerald-800'
-                                    : inv.status === 'Cicilan/DP'
+                                    : Number(inv.paidAmount) > 0
                                     ? 'bg-amber-100 text-amber-800'
                                     : 'bg-rose-100 text-rose-800'
-                                }">${inv.status}</span>
+                                }">${isLunas ? 'LUNAS' : 'BELUM_LUNAS'}</span>
                               </td>
                               <td class="py-3.5 px-4 text-right space-x-1">
                                 <a href="https://wa.me/${inv.phone}?text=${waMsg}" target="_blank" class="px-2.5 py-1 bg-green-50 text-green-700 border border-green-200 font-bold rounded-lg inline-block">WA</a>
-                                ${
-                                  inv.status !== 'Lunas'
-                                    ? `<button onclick="openSettleKosModal('${inv.id}')" class="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg">Bayar / Lunasi</button>`
-                                    : ''
-                                }
-                                <button onclick="deleteInvoice('${inv.id}')" class="px-2.5 py-1 bg-rose-50 text-rose-600 font-bold rounded-lg">Hapus</button>
+                                <button onclick="openSettleKosModal('${inv.id_tagihan || inv.id}')" class="px-2.5 py-1 ${
+                                  !isLunas
+                                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                                } font-bold rounded-lg">${!isLunas ? 'Catat Patungan / Lunasi' : 'Rincian Bayar'}</button>
+                                <button onclick="deleteInvoice('${inv.id_tagihan || inv.id}')" class="px-2.5 py-1 bg-rose-50 text-rose-600 font-bold rounded-lg">Hapus</button>
                               </td>
                             </tr>
                           `;
@@ -9981,8 +9991,18 @@
       const phone = roomTenants[0] ? roomTenants[0].phone : '6281234567890';
       const combinedName = roomTenants.length > 0 ? roomTenants.map((t) => t.name).join(' & ') : tenantName;
 
+      ensureInvoiceHybridTables();
+      const newInvId = 'INV-' + Date.now().toString().slice(-6);
+      const activeContract = (appData.contracts || []).find(
+        (c) => String(c.roomNumber).trim() === roomNumber && c.status_kontrak === 'AKTIF'
+      );
+      const idKontrak = activeContract ? activeContract.id_kontrak : 'K-' + roomNumber;
+      const sisaAwal = Math.max(0, amount - paidAmount);
+
       appData.invoices.unshift({
-        id: 'INV-' + Date.now().toString().slice(-6),
+        id: newInvId,
+        id_tagihan: newInvId,
+        id_kontrak: idKontrak,
         tenantName: combinedName,
         phone,
         roomNumber,
@@ -9990,10 +10010,24 @@
         dueDate,
         paidDate,
         amount,
+        total_tagihan: amount,
         paidAmount,
+        sisa_tagihan: sisaAwal,
         status: finalStatus,
+        status_lunas: sisaAwal === 0 && amount > 0 ? 'LUNAS' : 'BELUM_LUNAS',
         method
       });
+
+      if (paidAmount > 0) {
+        appData.invoicePayments.push({
+          id_pembayaran: 'PAY-' + newInvId + '-01',
+          id_tagihan: newInvId,
+          dibayar_oleh: combinedName,
+          nominal: paidAmount,
+          tanggal_bayar: paidDate || TODAY,
+          metode: method && method !== '-' ? method : 'Transfer'
+        });
+      }
 
       if (paidAmount > 0) {
         appData.transactions.unshift({
@@ -10020,107 +10054,329 @@
       renderApp();
     }
 
-    function openSettleKosModal(invId) {
-      if (!requireAdmin()) return;
-      const inv = appData.invoices.find((i) => i.id === invId);
-      if (!inv) return;
-      const sisa = Math.max(0, Number(inv.amount) - Number(inv.paidAmount));
-      if (sisa <= 0) return;
+    // =========================================================================
+    // LOGIKA HYBRID DATABASE: 1 TAGIHAN KAMAR (INVOICE) -> BANYAK PEMBAYARAN (PAYMENTS)
+    // =========================================================================
+    function ensureInvoiceHybridTables() {
+      if (!Array.isArray(appData.invoices)) appData.invoices = [];
+      if (!Array.isArray(appData.invoicePayments)) appData.invoicePayments = [];
 
-      const roomTenants = appData.tenants.filter(
-        (t) => t.roomNumber && t.roomNumber !== '-' && String(t.roomNumber).trim() === String(inv.roomNumber).trim()
-      );
-      const displayNames = roomTenants.length > 0 ? roomTenants.map((t) => t.name).join(' & ') : inv.tenantName;
+      appData.invoices.forEach((inv, idx) => {
+        if (!inv.id_tagihan) inv.id_tagihan = inv.id || `INV-${String(idx + 1).padStart(3, '0')}`;
+        if (!inv.id) inv.id = inv.id_tagihan;
 
-      openModal(`
-        <form onsubmit="settleKosInvoice(event, '${inv.id}')" class="space-y-4 text-xs">
-          <div class="flex justify-between items-center border-b pb-3">
-            <div>
-              <h3 class="text-base font-extrabold text-slate-900">Catat Pembayaran Kos — Kamar ${inv.roomNumber}</h3>
-              <p class="text-[11px] text-slate-500">Penghuni (${roomTenants.length || 1} orang, tarif 1 kamar): <strong>${displayNames}</strong></p>
-            </div>
-            <button type="button" onclick="closeModal()" class="text-slate-400"><i data-lucide="x" class="w-5 h-5"></i></button>
-          </div>
-          <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex justify-between items-center">
-            <span class="font-semibold text-slate-600">Sisa Tagihan Kamar ${inv.roomNumber}:</span>
-            <strong class="text-sm text-indigo-700">${formatRupiah(sisa)}</strong>
-          </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label class="block font-bold text-slate-700 mb-1">Tanggal Pembayaran *</label>
-              <input id="f-settle-date" type="date" required value="${TODAY}" class="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold" />
-            </div>
-            <div>
-              <label class="block font-bold text-slate-700 mb-1">Nominal Dibayarkan (Rp) *</label>
-              <input id="f-settle-amt" type="number" required min="1" max="${sisa}" value="${sisa}" class="w-full px-3 py-2 border border-slate-300 rounded-xl font-bold text-emerald-700" />
-            </div>
-            <div class="sm:col-span-2">
-              <label class="block font-bold text-slate-700 mb-1">Metode Pembayaran</label>
-              <select id="f-settle-method" class="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white font-semibold">
-                <option value="Transfer">Transfer</option>
-                <option value="Tunai">Tunai</option>
-                <option value="QRIS">QRIS</option>
-              </select>
-            </div>
-          </div>
-          <div class="flex justify-end gap-2 pt-2 border-t">
-            <button type="button" onclick="closeModal()" class="px-4 py-2 font-bold text-slate-600">Batal</button>
-            <button type="submit" class="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl">Simpan Pembayaran</button>
-          </div>
-        </form>
-      `);
+        if (!inv.id_kontrak) {
+          const activeContract = (appData.contracts || []).find(
+            (c) => String(c.roomNumber).trim() === String(inv.roomNumber).trim() && c.status_kontrak === 'AKTIF'
+          );
+          inv.id_kontrak = activeContract ? activeContract.id_kontrak : `K-${inv.roomNumber || '00'}`;
+        }
+
+        const total = Number(inv.total_tagihan ?? inv.amount ?? 0);
+        inv.total_tagihan = total;
+        inv.amount = total;
+
+        const existingRows = appData.invoicePayments.filter((p) => p.id_tagihan === inv.id_tagihan);
+        if (existingRows.length === 0 && Number(inv.paidAmount) > 0) {
+          appData.invoicePayments.push({
+            id_pembayaran: `PAY-${inv.id_tagihan}-01`,
+            id_tagihan: inv.id_tagihan,
+            dibayar_oleh: inv.tenantName || 'Penghuni Kamar',
+            nominal: Number(inv.paidAmount),
+            tanggal_bayar: inv.paidDate || TODAY,
+            metode: inv.method && inv.method !== '-' ? inv.method : 'Transfer'
+          });
+        }
+
+        recalculateInvoiceBalance(inv.id_tagihan);
+      });
     }
 
-    function settleKosInvoice(e, invId) {
-      e.preventDefault();
-      if (!requireAdmin()) return;
-      const inv = appData.invoices.find((i) => i.id === invId);
-      if (!inv) return;
-      const sisa = Number(inv.amount) - Number(inv.paidAmount);
-      if (sisa <= 0) return;
+    function recalculateInvoiceBalance(idTagihan) {
+      if (!Array.isArray(appData.invoicePayments)) appData.invoicePayments = [];
+      const inv = appData.invoices.find((i) => i.id_tagihan === idTagihan || i.id === idTagihan);
+      if (!inv) return null;
 
-      const payDate = document.getElementById('f-settle-date').value || TODAY;
-      const payAmt = Number(document.getElementById('f-settle-amt').value);
-      const method = document.getElementById('f-settle-method').value;
+      const payments = appData.invoicePayments.filter((p) => p.id_tagihan === inv.id_tagihan);
+      const totalTerbayar = payments.reduce((sum, p) => sum + Number(p.nominal || 0), 0);
+      const totalTagihan = Number(inv.total_tagihan ?? inv.amount ?? 0);
+      const sisaTagihan = Math.max(0, totalTagihan - totalTerbayar);
 
-      if (!payAmt || payAmt <= 0 || payAmt > sisa) {
-        showToast('Nominal pembayaran tidak valid!', 'error');
-        return;
+      inv.paidAmount = totalTerbayar;
+      inv.sisa_tagihan = sisaTagihan;
+
+      if (sisaTagihan === 0 && totalTagihan > 0) {
+        inv.status_lunas = 'LUNAS';
+        inv.status = 'Lunas';
+      } else if (totalTerbayar > 0) {
+        inv.status_lunas = 'BELUM_LUNAS';
+        inv.status = 'Cicilan/DP';
+      } else {
+        inv.status_lunas = 'BELUM_LUNAS';
+        inv.status = 'Belum Bayar';
       }
 
-      const roomTenants = appData.tenants.filter(
-        (t) => t.roomNumber && t.roomNumber !== '-' && String(t.roomNumber).trim() === String(inv.roomNumber).trim()
-      );
-      const displayNames = roomTenants.length > 0 ? roomTenants.map((t) => t.name).join(' & ') : inv.tenantName;
+      if (payments.length > 0) {
+        const lastPay = payments[payments.length - 1];
+        inv.paidDate = lastPay.tanggal_bayar;
+        inv.method = lastPay.metode;
+      } else {
+        inv.paidDate = '';
+        inv.method = '-';
+      }
 
-      inv.tenantName = displayNames;
-      inv.paidAmount = Number(inv.paidAmount) + payAmt;
-      inv.paidDate = payDate;
-      inv.method = method;
-      inv.status = inv.paidAmount >= inv.amount ? 'Lunas' : 'Cicilan/DP';
+      return inv;
+    }
+
+    function recordSplitPayment({ id_tagihan, dibayar_oleh, nominal, tanggal_bayar, metode }) {
+      if (!requireAdmin()) return false;
+      ensureInvoiceHybridTables();
+
+      const inv = appData.invoices.find((i) => i.id_tagihan === id_tagihan || i.id === id_tagihan);
+      if (!inv) {
+        showToast('Data tagihan kamar tidak ditemukan!', 'error');
+        return false;
+      }
+
+      const payNominal = Number(nominal);
+      if (!payNominal || payNominal <= 0) {
+        showToast('Nominal pembayaran harus lebih dari Rp 0!', 'error');
+        return false;
+      }
+
+      if (payNominal > inv.sisa_tagihan) {
+        showToast(`Nominal melebihi sisa tagihan (${formatRupiah(inv.sisa_tagihan)})!`, 'error');
+        return false;
+      }
+
+      const existingCount = appData.invoicePayments.filter((p) => p.id_tagihan === inv.id_tagihan).length;
+      const newPaymentId = `PAY-${inv.id_tagihan}-${String(existingCount + 1).padStart(2, '0')}`;
+      const tgl = formatDateYMD(tanggal_bayar || TODAY);
+      const payer = (dibayar_oleh || 'Penghuni Kamar').trim();
+      const payMethod = metode || 'Transfer';
+
+      appData.invoicePayments.push({
+        id_pembayaran: newPaymentId,
+        id_tagihan: inv.id_tagihan,
+        dibayar_oleh: payer,
+        nominal: payNominal,
+        tanggal_bayar: tgl,
+        metode: payMethod
+      });
+
+      recalculateInvoiceBalance(inv.id_tagihan);
 
       appData.transactions.unshift({
-        id: 'TRX-' + Date.now().toString().slice(-5),
-        date: payDate,
+        id: `TRX-${Date.now().toString().slice(-5)}`,
+        date: tgl,
         unit: 'Kos',
         budget: 'Kos',
         type: 'Pemasukan',
         category: 'Pendapatan Sewa Kos',
         account: 'Pendapatan Sewa Kos',
-        description: `${inv.status === 'Lunas' ? 'Pelunasan' : 'Cicilan'} Sewa Kamar ${inv.roomNumber} (${displayNames}) - ${inv.period}`,
-        amount: payAmt,
-        paymentMethod: method
+        description: `Pembayaran Patungan/Cicilan Kamar ${inv.roomNumber} (${inv.id_tagihan}) oleh ${payer} [${inv.status_lunas}]`,
+        amount: payNominal,
+        paymentMethod: payMethod
       });
 
       saveData();
-      closeModal();
-      showToast(`Pembayaran Kamar ${inv.roomNumber} tanggal ${formatDate(payDate)} lunas & tercatat di Buku Kas!`);
       renderApp();
+
+      if (inv.status_lunas === 'LUNAS') {
+        showToast(`Pembayaran Rp ${payNominal.toLocaleString('id-ID')} oleh ${payer} dicatat. Tagihan ${inv.id_tagihan} resmi LUNAS!`);
+      } else {
+        showToast(`Pembayaran Rp ${payNominal.toLocaleString('id-ID')} oleh ${payer} dicatat. Sisa tagihan: ${formatRupiah(inv.sisa_tagihan)}`);
+      }
+      return true;
+    }
+
+    function deleteSplitPayment(idPembayaran) {
+      if (!requireAdmin()) return;
+      const idx = appData.invoicePayments.findIndex((p) => p.id_pembayaran === idPembayaran);
+      if (idx === -1) return;
+
+      const target = appData.invoicePayments[idx];
+      appData.invoicePayments.splice(idx, 1);
+      recalculateInvoiceBalance(target.id_tagihan);
+
+      saveData();
+      renderApp();
+      openSettleKosModal(target.id_tagihan);
+      showToast('Baris pembayaran patungan berhasil dihapus & sisa tagihan disesuaikan.');
+    }
+
+    function openSettleKosModal(invoiceId) {
+      if (!requireAdmin()) return;
+      ensureInvoiceHybridTables();
+
+      const inv = appData.invoices.find((i) => i.id_tagihan === invoiceId || i.id === invoiceId);
+      if (!inv) return;
+
+      const payments = appData.invoicePayments.filter((p) => p.id_tagihan === inv.id_tagihan);
+      const roomOccupants = appData.tenants.filter(
+        (t) => t.roomNumber && t.roomNumber !== '-' && String(t.roomNumber).trim() === String(inv.roomNumber).trim()
+      );
+
+      const isLunas = inv.status_lunas === 'LUNAS' || inv.sisa_tagihan === 0;
+
+      openModal(`
+        <div class="space-y-4 text-xs">
+          <div class="flex justify-between items-start border-b border-slate-100 pb-3">
+            <div>
+              <div class="flex items-center gap-2">
+                <h3 class="text-base font-extrabold text-slate-900">Detail Tagihan & Pembayaran Patungan</h3>
+                <span class="px-2.5 py-0.5 rounded-full font-extrabold text-[10px] ${
+                  isLunas ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                }">${inv.status_lunas}</span>
+              </div>
+              <p class="text-[11px] text-slate-500 mt-0.5">
+                ID Tagihan: <strong class="font-mono text-slate-800">${inv.id_tagihan}</strong> •
+                ID Kontrak: <strong class="font-mono text-indigo-700">${inv.id_kontrak}</strong> •
+                Kamar <strong>${inv.roomNumber}</strong> (${inv.period})
+              </p>
+            </div>
+            <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400">
+              <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+          </div>
+
+          <div class="grid grid-cols-3 gap-2.5">
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
+              <span class="text-[10px] font-bold uppercase text-slate-500 block">Total Tagihan</span>
+              <strong class="text-sm font-extrabold text-slate-900 mt-0.5 block">${formatRupiah(inv.total_tagihan)}</strong>
+            </div>
+            <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+              <span class="text-[10px] font-bold uppercase text-emerald-700 block">Total Terbayar</span>
+              <strong class="text-sm font-extrabold text-emerald-800 mt-0.5 block">${formatRupiah(inv.paidAmount)}</strong>
+            </div>
+            <div class="p-3 rounded-xl ${isLunas ? 'bg-emerald-600 text-white' : 'bg-rose-50 border border-rose-200 text-rose-800'}">
+              <span class="text-[10px] font-bold uppercase ${isLunas ? 'text-emerald-100' : 'text-rose-600'} block">Sisa Tagihan</span>
+              <strong class="text-sm font-extrabold mt-0.5 block">${formatRupiah(inv.sisa_tagihan)}</strong>
+            </div>
+          </div>
+
+          <div class="border border-slate-200 rounded-xl overflow-hidden">
+            <div class="bg-slate-50 px-3.5 py-2 border-b border-slate-200 flex justify-between items-center">
+              <span class="font-extrabold text-slate-700 uppercase text-[11px]">Riwayat Pembayaran Masuk (${payments.length} Transaksi)</span>
+            </div>
+            <div class="max-h-44 overflow-y-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="border-b border-slate-100 text-[11px] text-slate-500 bg-white">
+                    <th class="py-2 px-3">Tanggal</th>
+                    <th class="py-2 px-3">Dibayar Oleh</th>
+                    <th class="py-2 px-3">Metode</th>
+                    <th class="py-2 px-3 text-right">Nominal</th>
+                    <th class="py-2 px-3 text-right">Hapus</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${
+                    payments.length === 0
+                      ? `<tr><td colspan="5" class="py-4 text-center text-slate-400">Belum ada pembayaran patungan/cicilan masuk.</td></tr>`
+                      : payments
+                          .map(
+                            (p) => `
+                            <tr>
+                              <td class="py-2 px-3 font-mono text-slate-600">${formatDateYMD(p.tanggal_bayar)}</td>
+                              <td class="py-2 px-3 font-bold text-slate-800">${p.dibayar_oleh}</td>
+                              <td class="py-2 px-3 text-slate-500">${p.metode}</td>
+                              <td class="py-2 px-3 text-right font-extrabold text-emerald-700">${formatRupiah(p.nominal)}</td>
+                              <td class="py-2 px-3 text-right">
+                                <button type="button" onclick="deleteSplitPayment('${p.id_pembayaran}')" class="text-rose-600 hover:underline font-bold">× Batal</button>
+                              </td>
+                            </tr>
+                          `
+                          )
+                          .join('')
+                  }
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          ${
+            isLunas
+              ? `<div class="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-center">
+                   Tagihan kamar ini telah LUNAS (Sisa Tagihan = Rp 0).
+                 </div>`
+              : `
+                <form onsubmit="submitSplitPaymentForm(event, '${inv.id_tagihan}')" class="p-3.5 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-3">
+                  <p class="font-extrabold text-indigo-900 uppercase text-[11px]">+ Catat Pembayaran Patungan / Cicilan Baru</p>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label class="block font-bold text-slate-700 mb-1">Dibayar Oleh (Penghuni)</label>
+                      <input
+                        id="f-split-payer"
+                        list="room-occupants-list"
+                        required
+                        value="${roomOccupants[0] ? roomOccupants[0].name : inv.tenantName}"
+                        placeholder="Nama penghuni yang menyetor..."
+                        class="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
+                      />
+                      <datalist id="room-occupants-list">
+                        ${roomOccupants.map((o) => `<option value="${o.name}"></option>`).join('')}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label class="block font-bold text-slate-700 mb-1">Nominal Bayar (Maks: ${formatRupiah(inv.sisa_tagihan)})</label>
+                      <input
+                        id="f-split-amount"
+                        type="number"
+                        min="1"
+                        max="${inv.sisa_tagihan}"
+                        required
+                        value="${inv.sisa_tagihan}"
+                        class="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white font-bold text-emerald-700"
+                      />
+                    </div>
+                    <div>
+                      <label class="block font-bold text-slate-700 mb-1">Tanggal Bayar</label>
+                      <input id="f-split-date" type="date" required value="${TODAY}" class="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white" />
+                    </div>
+                    <div>
+                      <label class="block font-bold text-slate-700 mb-1">Metode Pembayaran</label>
+                      <select id="f-split-method" class="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white">
+                        <option value="Transfer BCA">Transfer BCA</option>
+                        <option value="Transfer Mandiri">Transfer Mandiri</option>
+                        <option value="QRIS">QRIS</option>
+                        <option value="Tunai">Tunai</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="flex justify-end gap-2 pt-1">
+                    <button type="button" onclick="closeModal()" class="px-4 py-2 bg-white border border-slate-300 font-bold rounded-xl text-slate-700">Tutup</button>
+                    <button type="submit" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-sm">
+                      Simpan Pembayaran
+                    </button>
+                  </div>
+                </form>
+              `
+          }
+        </div>
+      `);
+    }
+
+    function submitSplitPaymentForm(e, idTagihan) {
+      e.preventDefault();
+      const ok = recordSplitPayment({
+        id_tagihan: idTagihan,
+        dibayar_oleh: document.getElementById('f-split-payer').value,
+        nominal: Number(document.getElementById('f-split-amount').value),
+        tanggal_bayar: document.getElementById('f-split-date').value,
+        metode: document.getElementById('f-split-method').value
+      });
+      if (ok) {
+        openSettleKosModal(idTagihan);
+      }
     }
 
     function deleteInvoice(invId) {
       if (!requireAdmin()) return;
-      appData.invoices = appData.invoices.filter((i) => i.id !== invId);
+      appData.invoices = appData.invoices.filter((i) => i.id !== invId && i.id_tagihan !== invId);
+      if (Array.isArray(appData.invoicePayments)) {
+        appData.invoicePayments = appData.invoicePayments.filter((p) => p.id_tagihan !== invId);
+      }
       saveData();
       showToast('Tagihan dihapus.');
       renderApp();
@@ -11024,6 +11280,7 @@
         }
       });
       applyBackgroundSettings();
+      ensureInvoiceHybridTables();
       initAppView();
     });
   </script>
