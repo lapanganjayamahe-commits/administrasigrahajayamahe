@@ -6485,6 +6485,10 @@
         return Date.UTC(val.getFullYear(), val.getMonth(), val.getDate());
       }
       const str = String(val).trim();
+      const ymd = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (ymd) {
+        return Date.UTC(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+      }
       const dmy = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
       if (dmy) {
         const day = Number(dmy[1]);
@@ -6493,22 +6497,37 @@
         if (year < 100) year += year >= 70 ? 1900 : 2000;
         return Date.UTC(year, month, day);
       }
-      const ymd = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
-      if (ymd) {
-        return Date.UTC(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
-      }
       const parsed = new Date(str);
       return isNaN(parsed.getTime()) ? 0 : parsed.getTime();
     }
 
-    function computeContractEndTs(tenant) {
-      const startTs = parseDateToTs(tenant.checkIn);
-      if (!startTs) return 0;
+    function parseISODateYMD(dateStr) {
+      if (!dateStr) return 0;
+      const match = String(dateStr).trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (match) {
+        return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+      }
+      return parseDateToTs(dateStr) || 0;
+    }
+
+    function formatDateYMD(dateStr) {
+      const ts = parseISODateYMD(dateStr);
+      if (!ts) return '-';
+      const d = new Date(ts);
+      const yyyy = d.getUTCFullYear();
+      const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const dd = String(d.getUTCDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    }
+
+    function computeEndDateYMD(checkInStr, durationStr, fallbackPeriodType = 'Bulan') {
+      const startTs = parseISODateYMD(checkInStr);
+      if (!startTs) return '';
       const d = new Date(startTs);
-      const durStr = String(tenant.duration || '').trim().toLowerCase();
-      const match = durStr.match(/(\d+)\s*(hari|minggu|bulan|tahun)?/);
-      const qty = match ? Number(match[1]) : 0;
-      const unit = match && match[2] ? match[2] : String(tenant.rentPeriodType || '').toLowerCase();
+      const dur = String(durationStr || '').trim().toLowerCase();
+      const match = dur.match(/(\d+)\s*(hari|minggu|bulan|tahun)?/);
+      const qty = match ? Number(match[1]) : 1;
+      const unit = match && match[2] ? match[2] : String(fallbackPeriodType).toLowerCase();
 
       if (unit.startsWith('hari')) {
         d.setUTCDate(d.getUTCDate() + qty);
@@ -6516,20 +6535,338 @@
         d.setUTCDate(d.getUTCDate() + qty * 7);
       } else if (unit.startsWith('tahun')) {
         d.setUTCFullYear(d.getUTCFullYear() + qty);
-      } else if (unit.startsWith('bulan')) {
+      } else {
         d.setUTCMonth(d.getUTCMonth() + qty);
       }
-      return d.getTime();
+      return formatDateYMD(d.toISOString().slice(0, 10));
+    }
+
+    function durationToDays(durationStr, fallbackPeriodType = 'Bulan') {
+      const dur = String(durationStr || '').trim().toLowerCase();
+      const match = dur.match(/(\d+)\s*(hari|minggu|bulan|tahun)?/);
+      const qty = match ? Number(match[1]) : 1;
+      const unit = match && match[2] ? match[2] : String(fallbackPeriodType).toLowerCase();
+      if (unit.startsWith('hari')) return qty;
+      if (unit.startsWith('minggu')) return qty * 7;
+      if (unit.startsWith('tahun')) return qty * 365;
+      return qty * 30;
+    }
+
+    function computeContractEndTs(tenant) {
+      if (tenant && tenant.contractEndDate) {
+        const explicitEndTs = parseISODateYMD(tenant.contractEndDate);
+        if (explicitEndTs) return explicitEndTs;
+      }
+      const endYMD = computeEndDateYMD(tenant.checkIn, tenant.duration, tenant.rentPeriodType || 'Bulan');
+      return parseISODateYMD(endYMD);
     }
 
     function formatDateDDMMYY(dateStr) {
-      const ts = parseDateToTs(dateStr);
-      if (!ts) return '-';
-      const d = new Date(ts);
-      const dd = String(d.getUTCDate()).padStart(2, '0');
-      const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
-      const yy = String(d.getUTCFullYear()).slice(-2);
-      return `${dd}/${mm}/${yy}`;
+      return formatDateYMD(dateStr);
+    }
+
+    function ensureContractRelationalTables() {
+      if (!Array.isArray(appData.contracts)) appData.contracts = [];
+      if (!Array.isArray(appData.contractTenants)) appData.contractTenants = [];
+    }
+
+    function generateNextContractId() {
+      ensureContractRelationalTables();
+      const nums = appData.contracts
+        .map((c) => Number(String(c.id_kontrak || '').replace(/^K/i, '')))
+        .filter((n) => !isNaN(n));
+      const nextNum = (nums.length ? Math.max(...nums) : 0) + 1;
+      return `K${String(nextNum).padStart(2, '0')}`;
+    }
+
+    function syncRelationalContractsFromTenants() {
+      ensureContractRelationalTables();
+      if (appData.contracts.length > 0) return;
+
+      const roomGroups = {};
+      appData.tenants.forEach((t) => {
+        if (t.roomNumber && t.roomNumber !== '-' && t.contractStatus !== 'Check-Out' && t.checkedOut !== true) {
+          const rm = String(t.roomNumber).trim();
+          if (!roomGroups[rm]) roomGroups[rm] = [];
+          roomGroups[rm].push(t);
+        }
+      });
+
+      Object.keys(roomGroups)
+        .sort((a, b) => a.localeCompare(b, 'id', { numeric: true }))
+        .forEach((rm) => {
+          const members = roomGroups[rm];
+          const primary = members[0];
+          const startYMD = formatDateYMD(primary.checkIn || TODAY);
+          const endYMD = primary.contractEndDate
+            ? formatDateYMD(primary.contractEndDate)
+            : computeEndDateYMD(startYMD, primary.duration || '1 Bulan', primary.rentPeriodType || 'Bulan');
+
+          const newId = generateNextContractId();
+          appData.contracts.push({
+            id_kontrak: newId,
+            roomNumber: rm,
+            tanggal_mulai: startYMD,
+            tanggal_berakhir: endYMD,
+            duration: primary.duration || '1 Bulan',
+            rentPrice: Number(primary.rentPrice) || 0,
+            status_kontrak: 'AKTIF'
+          });
+
+          members.forEach((m, idx) => {
+            m.checkIn = formatDateYMD(m.checkIn || startYMD);
+            m.contractId = newId;
+            m.contractEndDate = endYMD;
+            appData.contractTenants.push({
+              id: `PK-${newId}-${m.id}-${idx + 1}`,
+              id_kontrak: newId,
+              tenantId: m.id,
+              tenantName: m.name,
+              status: 'AKTIF',
+              tanggal_checkout: null
+            });
+          });
+        });
+    }
+
+    function getActiveContractForTenant(tenant) {
+      ensureContractRelationalTables();
+      syncRelationalContractsFromTenants();
+      if (!tenant) return null;
+
+      const link = appData.contractTenants.find(
+        (pt) => pt.tenantId === tenant.id && pt.status === 'AKTIF'
+      );
+      if (link) {
+        const contract = appData.contracts.find((c) => c.id_kontrak === link.id_kontrak);
+        if (contract) return contract;
+      }
+      if (tenant.roomNumber && tenant.roomNumber !== '-') {
+        return (
+          appData.contracts.find(
+            (c) => String(c.roomNumber).trim() === String(tenant.roomNumber).trim() && c.status_kontrak === 'AKTIF'
+          ) || null
+        );
+      }
+      return null;
+    }
+
+    function executeCheckInScenarioA({ roomNumber, tenantIds, checkInDate, duration, rentPrice, endDateOverride }) {
+      ensureContractRelationalTables();
+      const rm = String(roomNumber).trim();
+      const startYMD = formatDateYMD(checkInDate || TODAY);
+      const endYMD = endDateOverride
+        ? formatDateYMD(endDateOverride)
+        : computeEndDateYMD(startYMD, duration);
+
+      let activeContract = appData.contracts.find(
+        (c) => String(c.roomNumber).trim() === rm && c.status_kontrak === 'AKTIF'
+      );
+
+      if (!activeContract) {
+        activeContract = {
+          id_kontrak: generateNextContractId(),
+          roomNumber: rm,
+          tanggal_mulai: startYMD,
+          tanggal_berakhir: endYMD,
+          duration: duration || '1 Bulan',
+          rentPrice: Number(rentPrice) || 0,
+          status_kontrak: 'AKTIF'
+        };
+        appData.contracts.push(activeContract);
+      } else {
+        activeContract.tanggal_mulai = startYMD;
+        activeContract.tanggal_berakhir = endYMD;
+        activeContract.duration = duration || activeContract.duration;
+        if (rentPrice) activeContract.rentPrice = Number(rentPrice);
+      }
+
+      tenantIds.forEach((tId, idx) => {
+        const tenant = appData.tenants.find((t) => t.id === tId);
+        if (!tenant) return;
+
+        tenant.roomNumber = rm;
+        tenant.checkIn = startYMD;
+        tenant.duration = duration || tenant.duration || '1 Bulan';
+        tenant.rentPrice = Number(rentPrice) || tenant.rentPrice || 0;
+        tenant.contractStatus = 'Ditandatangani';
+        tenant.checkedOut = false;
+        tenant.contractId = activeContract.id_kontrak;
+        tenant.contractEndDate = endYMD;
+
+        const existingLink = appData.contractTenants.find(
+          (pt) => pt.id_kontrak === activeContract.id_kontrak && pt.tenantId === tenant.id
+        );
+
+        if (existingLink) {
+          existingLink.tenantName = tenant.name;
+          existingLink.status = 'AKTIF';
+          existingLink.tanggal_checkout = null;
+        } else {
+          appData.contractTenants.push({
+            id: `PK-${activeContract.id_kontrak}-${tenant.id}-${idx + 1}`,
+            id_kontrak: activeContract.id_kontrak,
+            tenantId: tenant.id,
+            tenantName: tenant.name,
+            status: 'AKTIF',
+            tanggal_checkout: null
+          });
+        }
+      });
+
+      return activeContract;
+    }
+
+    function executePartialCheckOutScenarioB(tenantId, checkoutDate = TODAY) {
+      ensureContractRelationalTables();
+      syncRelationalContractsFromTenants();
+      const tenant = appData.tenants.find((t) => t.id === tenantId);
+      if (!tenant) return null;
+
+      const checkoutYMD = formatDateYMD(checkoutDate || TODAY);
+      const roomNum = String(tenant.roomNumber || '').trim();
+
+      const affectedContractIds = [];
+      appData.contractTenants.forEach((pt) => {
+        if (pt.tenantId === tenantId && pt.status === 'AKTIF') {
+          pt.status = 'CHECKOUT';
+          pt.tanggal_checkout = checkoutYMD;
+          affectedContractIds.push(pt.id_kontrak);
+        }
+      });
+
+      // Data penghuni tidak dihapus, hanya diperbarui statusnya menjadi Check-Out
+      tenant.checkedOut = true;
+      tenant.contractStatus = 'Check-Out';
+      tenant.lastCheckoutDate = checkoutYMD;
+      tenant.roomNumber = '-';
+
+      const remainingActiveInRoom =
+        roomNum && roomNum !== '-'
+          ? appData.tenants.filter((x) => isActiveRoomOccupant(x, roomNum))
+          : [];
+
+      if (remainingActiveInRoom.length === 0) {
+        affectedContractIds.forEach((cId) => {
+          const cObj = appData.contracts.find((c) => c.id_kontrak === cId);
+          if (cObj && cObj.status_kontrak === 'AKTIF') {
+            cObj.status_kontrak = 'SELESAI';
+          }
+        });
+        if (roomNum && roomNum !== '-') {
+          appData.rooms = appData.rooms.map((r) =>
+            String(r.number).trim() === roomNum ? { ...r, status: 'Kosong', tenantId: null } : r
+          );
+        }
+      }
+
+      return { tenant, prevRoom: roomNum, stillOccupied: remainingActiveInRoom.length > 0 };
+    }
+
+    function executeContractExtensionScenarioC({
+      tenantId,
+      roomNumber,
+      newEndDate,
+      extraDuration,
+      mode = 'update_existing'
+    }) {
+      ensureContractRelationalTables();
+      syncRelationalContractsFromTenants();
+
+      let activeLink = appData.contractTenants.find(
+        (pt) =>
+          pt.status === 'AKTIF' &&
+          (!tenantId || pt.tenantId === tenantId) &&
+          (!roomNumber ||
+            appData.contracts.some(
+              (c) => c.id_kontrak === pt.id_kontrak && String(c.roomNumber).trim() === String(roomNumber).trim()
+            ))
+      );
+
+      if (!activeLink && roomNumber) {
+        const contractByRoom = appData.contracts.find(
+          (c) => String(c.roomNumber).trim() === String(roomNumber).trim() && c.status_kontrak === 'AKTIF'
+        );
+        if (contractByRoom) {
+          activeLink = appData.contractTenants.find(
+            (pt) => pt.id_kontrak === contractByRoom.id_kontrak && pt.status === 'AKTIF'
+          );
+        }
+      }
+
+      if (!activeLink) {
+        throw new Error('Kontrak aktif tidak ditemukan untuk penghuni/kamar tersebut.');
+      }
+
+      const currentContract = appData.contracts.find((c) => c.id_kontrak === activeLink.id_kontrak);
+      if (!currentContract) {
+        throw new Error('Data Kontrak_Kamar tidak ditemukan.');
+      }
+
+      const resolvedEndYMD = newEndDate
+        ? formatDateYMD(newEndDate)
+        : computeEndDateYMD(currentContract.tanggal_berakhir, extraDuration || '1 Bulan');
+
+      // Ambil hanya penghuni pada kontrak ini yang berstatus 'AKTIF' (mengecualikan yang sudah 'CHECKOUT')
+      const activeOccupants = appData.contractTenants.filter(
+        (pt) => pt.id_kontrak === currentContract.id_kontrak && pt.status === 'AKTIF'
+      );
+
+      if (mode === 'create_new_contract') {
+        currentContract.status_kontrak = 'DIPERPANJANG';
+        const nextId = generateNextContractId();
+
+        const newContract = {
+          id_kontrak: nextId,
+          roomNumber: currentContract.roomNumber,
+          tanggal_mulai: currentContract.tanggal_berakhir,
+          tanggal_berakhir: resolvedEndYMD,
+          duration: extraDuration || currentContract.duration,
+          rentPrice: currentContract.rentPrice,
+          status_kontrak: 'AKTIF'
+        };
+        appData.contracts.push(newContract);
+
+        activeOccupants.forEach((occ, idx) => {
+          appData.contractTenants.push({
+            id: `PK-${nextId}-${occ.tenantId}-${idx + 1}`,
+            id_kontrak: nextId,
+            tenantId: occ.tenantId,
+            tenantName: occ.tenantName,
+            status: 'AKTIF',
+            tanggal_checkout: null
+          });
+
+          const tObj = appData.tenants.find((t) => t.id === occ.tenantId);
+          if (tObj) {
+            tObj.checkIn = newContract.tanggal_mulai;
+            tObj.duration = newContract.duration;
+            tObj.contractEndDate = resolvedEndYMD;
+            tObj.contractId = nextId;
+            tObj.contractStatus = 'Ditandatangani';
+          }
+        });
+
+        return newContract;
+      }
+
+      // Mode default: perbarui tanggal_berakhir pada Kontrak_Kamar existing (misal K01)
+      currentContract.tanggal_berakhir = resolvedEndYMD;
+      if (extraDuration) {
+        currentContract.duration = extraDuration;
+      }
+
+      activeOccupants.forEach((occ) => {
+        const tObj = appData.tenants.find((t) => t.id === occ.tenantId);
+        if (tObj) {
+          tObj.duration = currentContract.duration;
+          tObj.contractEndDate = resolvedEndYMD;
+          tObj.contractId = currentContract.id_kontrak;
+          tObj.contractStatus = 'Ditandatangani';
+        }
+      });
+
+      return currentContract;
     }
 
     function isActiveRoomOccupant(tenant, roomNumber) {
@@ -6540,6 +6877,7 @@
     }
 
     function getSortedKontrakTenants() {
+      syncRelationalContractsFromTenants();
       const checkedInTenants = appData.tenants.filter(
         (t) => t.roomNumber && t.roomNumber !== '-' && t.contractStatus !== 'Check-Out' && t.checkedOut !== true
       );
@@ -6572,18 +6910,25 @@
         }
 
         if (field === 'checkIn') {
-          const dateA = parseDateToTs(a.checkIn);
-          const dateB = parseDateToTs(b.checkIn);
+          const contractA = getActiveContractForTenant(a);
+          const contractB = getActiveContractForTenant(b);
+          const dateA = parseISODateYMD(contractA ? contractA.tanggal_mulai : a.checkIn);
+          const dateB = parseISODateYMD(contractB ? contractB.tanggal_mulai : b.checkIn);
           if (dateA !== dateB) {
             return (dateA - dateB) * dir;
           }
-          const endA = computeContractEndTs(a);
-          const endB = computeContractEndTs(b);
+          const endA = parseISODateYMD(contractA ? contractA.tanggal_berakhir : a.contractEndDate) || computeContractEndTs(a);
+          const endB = parseISODateYMD(contractB ? contractB.tanggal_berakhir : b.contractEndDate) || computeContractEndTs(b);
           if (endA !== endB) {
             return (endA - endB) * dir;
           }
+          const durDaysA = durationToDays(contractA ? contractA.duration : a.duration, a.rentPeriodType);
+          const durDaysB = durationToDays(contractB ? contractB.duration : b.duration, b.rentPeriodType);
+          if (durDaysA !== durDaysB) {
+            return (durDaysA - durDaysB) * dir;
+          }
           return (
-            String(a.duration || '').localeCompare(String(b.duration || ''), 'id', {
+            String(a.roomNumber || '').localeCompare(String(b.roomNumber || ''), 'id', {
               numeric: true,
               sensitivity: 'base'
             }) * dir
@@ -6795,9 +7140,17 @@
                                 return `
                                   <tr class="hover:bg-slate-50/80">
                                     <td class="py-3.5 px-4">
-                                      <span class="font-extrabold text-sm text-indigo-700 block">Kamar ${t.roomNumber}</span>
+                                      <div class="flex items-center gap-1.5">
+                                        <span class="font-extrabold text-sm text-indigo-700">Kamar ${t.roomNumber}</span>
+                                        ${(() => {
+                                          const ac = getActiveContractForTenant(t);
+                                          return ac
+                                            ? `<span class="px-2 py-0.5 rounded-md bg-slate-800 text-white font-mono font-bold text-[10px]">${ac.id_kontrak}</span>`
+                                            : '';
+                                        })()}
+                                      </div>
                                       <span class="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold text-[11px]">
-                                        ${appData.tenants.filter((x) => x.roomNumber === t.roomNumber).length} Penghuni
+                                        ${appData.tenants.filter((x) => isActiveRoomOccupant(x, t.roomNumber)).length} Penghuni Aktif
                                       </span>
                                     </td>
                                     <td class="py-3.5 px-4">
@@ -6809,8 +7162,21 @@
                                       <span class="text-slate-500 font-semibold">${periodUnit}</span>
                                     </td>
                                     <td class="py-3.5 px-4">
-                                      <p class="font-bold text-slate-800">${formatDateDDMMYY(t.checkIn)}</p>
-                                      <p class="text-slate-500">Durasi: ${t.duration}</p>
+                                      ${(() => {
+                                        const ac = getActiveContractForTenant(t);
+                                        const startYMD = formatDateYMD(ac ? ac.tanggal_mulai : t.checkIn);
+                                        const endYMD = formatDateYMD(
+                                          (ac && ac.tanggal_berakhir) ||
+                                            t.contractEndDate ||
+                                            computeEndDateYMD(startYMD, t.duration, t.rentPeriodType || 'Bulan')
+                                        );
+                                        const durText = (ac && ac.duration) || t.duration;
+                                        return `
+                                          <p class="font-mono font-bold text-slate-800">Masuk: ${startYMD}</p>
+                                          <p class="font-mono text-[11px] font-semibold text-indigo-700">Berakhir: ${endYMD}</p>
+                                          <p class="text-[11px] text-slate-500">Durasi: ${durText}</p>
+                                        `;
+                                      })()}
                                     </td>
                                     <td class="py-3.5 px-4">
                                       <span class="px-2.5 py-0.5 rounded-full font-bold ${stCls}">${t.contractStatus || 'Ditandatangani'}</span>
@@ -8621,90 +8987,210 @@
 
     function openExtendContractModal(tenantId) {
       if (!requireAdmin()) return;
-      const tenant = appData.tenants.find((t) => t.id === tenantId);
-      if (!tenant) return;
+      ensureContractRelationalTables();
+      syncRelationalContractsFromTenants();
 
-      const defaultAmount = Number(tenant.rentPrice) || 1500000;
-      const defaultMethod = 'Transfer BCA';
-      const activeRoommates = isActiveRoomOccupant(tenant, tenant.roomNumber)
-        ? appData.tenants.filter((x) => x.id !== tenant.id && isActiveRoomOccupant(x, tenant.roomNumber))
-        : [];
-      const roommateNotice = activeRoommates.length > 0
-        ? `<div class="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800 text-[11px]">
-            <strong>Sinkronisasi Penghuni Sekamar:</strong> Penghuni aktif lain di Kamar ${tenant.roomNumber} (<strong>${activeRoommates.map((r) => r.name).join(', ')}</strong>) akan otomatis ikut diperpanjang.
-          </div>`
-        : '';
+      const tenant = appData.tenants.find((t) => t.id === tenantId);
+      if (!tenant) {
+        showToast('Data penghuni tidak ditemukan.', 'error');
+        return;
+      }
+
+      let activeContract = getActiveContractForTenant(tenant);
+
+      if (!activeContract && tenant.roomNumber && tenant.roomNumber !== '-') {
+        const roommates = appData.tenants.filter((t) => isActiveRoomOccupant(t, tenant.roomNumber));
+        activeContract = executeCheckInScenarioA({
+          roomNumber: tenant.roomNumber,
+          tenantIds: roommates.map((r) => r.id),
+          checkInDate: tenant.checkIn || TODAY,
+          duration: tenant.duration || '1 Bulan',
+          rentPrice: tenant.rentPrice || 1500000
+        });
+        saveData();
+      }
+
+      if (!activeContract) {
+        showToast('Kontrak aktif untuk kamar ini tidak ditemukan.', 'error');
+        return;
+      }
+
+      const nextContractId = generateNextContractId();
+      const allContractMembers = appData.contractTenants.filter(
+        (pt) => pt.id_kontrak === activeContract.id_kontrak
+      );
+      const activeMembers = allContractMembers.filter((pt) => pt.status === 'AKTIF');
+      const checkoutMembers = allContractMembers.filter((pt) => pt.status === 'CHECKOUT');
+
+      const baseEndYMD = formatDateYMD(activeContract.tanggal_berakhir || TODAY);
+      const defaultNewEndYMD = computeEndDateYMD(baseEndYMD, '1 Bulan');
+      const defaultBasePrice = Number(activeContract.rentPrice || tenant.rentPrice) || 1500000;
 
       openModal(`
-        <form onsubmit="saveExtendContract(event, '${tenant.id}')" class="space-y-4 text-xs">
-          <div class="flex justify-between items-center border-b border-slate-100 pb-3">
+        <form onsubmit="handleExtendContractSubmit(event, '${tenant.id}')" class="space-y-4 text-xs max-h-[85vh] overflow-y-auto pr-1">
+          <div class="flex justify-between items-start border-b border-slate-100 pb-3 sticky top-0 bg-white z-10">
             <div>
-              <h3 class="text-base font-extrabold text-slate-900 flex items-center gap-2">
-                <i data-lucide="calendar-plus" class="w-4 h-4 text-emerald-600"></i> Perpanjang Masa Kontrak Penghuni
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-extrabold text-[11px] mb-1">
+                <i data-lucide="refresh-cw" class="w-3 h-3"></i> PERPANJANGAN KONTRAK KAMAR
+              </span>
+              <h3 class="text-base font-extrabold text-slate-900">
+                Kamar ${activeContract.roomNumber} • Kontrak ${activeContract.id_kontrak}
               </h3>
-              <p class="text-[11px] text-slate-500">Kamar ${tenant.roomNumber} • ${tenant.name}</p>
+              <p class="text-[11px] text-slate-500 mt-0.5">
+                Diproses atas nama: <strong class="text-slate-800">${tenant.name}</strong>
+              </p>
             </div>
             <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400">
               <i data-lucide="x" class="w-5 h-5"></i>
             </button>
           </div>
 
-          ${roommateNotice}
+          <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-slate-700">Tanggal Berakhir Saat Ini:</span>
+              <span class="font-mono font-extrabold text-indigo-700 bg-indigo-50 px-2.5 py-0.5 rounded-lg border border-indigo-200">
+                ${baseEndYMD}
+              </span>
+            </div>
 
-          <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-2 gap-2">
-            <div>
-              <span class="text-slate-500 block">Kontrak Sebelumnya:</span>
-              <strong class="text-slate-800">${formatDateDDMMYY(tenant.checkIn)} (${tenant.duration})</strong>
+            <div class="pt-1.5 border-t border-slate-200/80">
+              <p class="font-bold text-emerald-700 mb-1">
+                Penghuni Berstatus 'AKTIF' (${activeMembers.length} Orang — Ikut Diperpanjang):
+              </p>
+              <div class="flex flex-wrap gap-1.5">
+                ${activeMembers
+                  .map(
+                    (m) => `
+                    <span class="px-2.5 py-1 rounded-lg bg-emerald-100/80 text-emerald-900 font-bold border border-emerald-200">
+                      ✓ ${m.tenantName}
+                    </span>`
+                  )
+                  .join('')}
+              </div>
             </div>
-            <div>
-              <span class="text-slate-500 block">Tarif Sewa Dasar:</span>
-              <strong class="text-emerald-700">${formatRupiah(defaultAmount)} / ${tenant.rentPeriodType || 'Bulan'}</strong>
-            </div>
+
+            ${
+              checkoutMembers.length > 0
+                ? `
+              <div class="pt-1.5 border-t border-slate-200/80">
+                <p class="font-bold text-rose-600 mb-1">
+                  Penghuni Berstatus 'CHECKOUT' (${checkoutMembers.length} Orang — Dikecualikan):
+                </p>
+                <div class="flex flex-wrap gap-1.5">
+                  ${checkoutMembers
+                    .map(
+                      (m) => `
+                      <span class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 line-through border border-rose-200">
+                        ${m.tenantName} (Out: ${formatDateYMD(m.tanggal_checkout)})
+                      </span>`
+                    )
+                    .join('')}
+                </div>
+              </div>`
+                : ''
+            }
+          </div>
+
+          <div class="space-y-2">
+            <label class="block font-extrabold text-slate-700 uppercase tracking-wider">
+              1. Metode Pembaruan Kontrak
+            </label>
+
+            <label class="flex items-start gap-3 p-3 rounded-xl border border-slate-200 hover:border-emerald-500 bg-white cursor-pointer transition">
+              <input
+                type="radio"
+                name="extendMode"
+                value="update_existing"
+                checked
+                class="mt-0.5 accent-emerald-600"
+              />
+              <div>
+                <p class="font-extrabold text-slate-900">
+                  Perbarui Kontrak Existing (<span class="font-mono text-indigo-700">${activeContract.id_kontrak}</span>)
+                </p>
+                <p class="text-[11px] text-slate-500 mt-0.5">
+                  Mengubah <code class="font-mono bg-slate-100 px-1 rounded">tanggal_berakhir</code> langsung pada baris <strong>${activeContract.id_kontrak}</strong> untuk seluruh penghuni berstatus <strong>'AKTIF'</strong>.
+                </p>
+              </div>
+            </label>
+
+            <label class="flex items-start gap-3 p-3 rounded-xl border border-slate-200 hover:border-emerald-500 bg-white cursor-pointer transition">
+              <input
+                type="radio"
+                name="extendMode"
+                value="create_new_contract"
+                class="mt-0.5 accent-emerald-600"
+              />
+              <div>
+                <p class="font-extrabold text-slate-900">
+                  Buat Kontrak Baru (<span class="font-mono text-emerald-700">${nextContractId}</span>)
+                </p>
+                <p class="text-[11px] text-slate-500 mt-0.5">
+                  Membuat baris kontrak baru <strong>${nextContractId}</strong> dan menyalin <strong>hanya penghuni 'AKTIF'</strong> dari ${activeContract.id_kontrak} (riwayat lama tetap terarsip).
+                </p>
+              </div>
+            </label>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label class="block font-bold text-slate-700 mb-1">Tanggal Mulai Perpanjangan</label>
-              <input id="ext-start-date" type="date" required value="${TODAY}" class="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white" />
-            </div>
-            <div>
-              <label class="block font-bold text-slate-700 mb-1">Durasi Perpanjangan</label>
-              <select id="ext-duration" onchange="recalcExtendAmount(${defaultAmount})" class="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white">
+              <label class="block font-bold text-slate-700 mb-1">2. Tambahan Durasi</label>
+              <select
+                id="f-extend-duration"
+                onchange="syncExtendEndDate('${baseEndYMD}', ${defaultBasePrice})"
+                class="w-full px-3 py-2.5 border border-slate-300 rounded-xl bg-slate-50 font-semibold focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+              >
                 <option value="1 Bulan" data-mult="1" selected>1 Bulan</option>
                 <option value="2 Bulan" data-mult="2">2 Bulan</option>
                 <option value="3 Bulan" data-mult="3">3 Bulan</option>
                 <option value="6 Bulan" data-mult="6">6 Bulan</option>
                 <option value="12 Bulan" data-mult="12">12 Bulan (1 Tahun)</option>
-                <option value="Harian" data-mult="1">Harian / Custom</option>
+                <option value="7 Hari" data-mult="1">7 Hari</option>
+                <option value="14 Hari" data-mult="1">14 Hari</option>
               </select>
+            </div>
+
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">3. Tanggal Berakhir Baru (YYYY-MM-DD)</label>
+              <input
+                id="f-extend-end-date"
+                type="date"
+                required
+                value="${defaultNewEndYMD}"
+                class="w-full px-3 py-2.5 border border-slate-300 rounded-xl bg-slate-50 font-mono font-bold text-slate-900 focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+              />
             </div>
           </div>
 
-          <div class="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-3">
-            <p class="font-extrabold text-emerald-900 uppercase tracking-wider text-[11px]">Rincian Pembayaran Perpanjangan</p>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
+            <label class="flex items-center gap-2 font-bold text-emerald-900 cursor-pointer">
+              <input id="f-extend-record-tx" type="checkbox" checked class="accent-emerald-600 rounded" />
+              <span>Catat otomatis tagihan & pembayaran perpanjangan ke Buku Kas</span>
+            </label>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
               <div>
-                <label class="block font-bold text-slate-700 mb-1">Nominal Pembayaran (Rp)</label>
-                <input id="ext-pay-amount" type="number" min="0" step="1000" required value="${defaultAmount}" class="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white font-bold text-slate-900" />
+                <label class="block text-[11px] font-semibold text-slate-600 mb-1">Nominal Bayar (Rp)</label>
+                <input
+                  id="f-extend-amount"
+                  type="number"
+                  min="0"
+                  step="1000"
+                  value="${defaultBasePrice}"
+                  class="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white font-bold"
+                />
               </div>
               <div>
-                <label class="block font-bold text-slate-700 mb-1">Tanggal Pembayaran</label>
-                <input id="ext-pay-date" type="date" required value="${TODAY}" class="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white" />
-              </div>
-            </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label class="block font-bold text-slate-700 mb-1">Status Pembayaran</label>
-                <select id="ext-pay-status" class="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white">
+                <label class="block text-[11px] font-semibold text-slate-600 mb-1">Status Pembayaran</label>
+                <select id="f-extend-pay-status" class="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white font-semibold">
                   <option value="Lunas" selected>Lunas</option>
                   <option value="Cicilan/DP">Cicilan / DP</option>
-                  <option value="Belum Bayar">Belum Bayar (Buat Tagihan Saja)</option>
+                  <option value="Belum Bayar">Belum Bayar</option>
                 </select>
               </div>
               <div>
-                <label class="block font-bold text-slate-700 mb-1">Metode Pembayaran</label>
-                <select id="ext-pay-method" class="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white">
-                  <option value="Transfer BCA" ${defaultMethod === 'Transfer BCA' ? 'selected' : ''}>Transfer BCA</option>
+                <label class="block text-[11px] font-semibold text-slate-600 mb-1">Metode Pembayaran</label>
+                <select id="f-extend-method" class="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white font-semibold">
+                  <option value="Transfer BCA" selected>Transfer BCA</option>
                   <option value="Transfer Mandiri">Transfer Mandiri</option>
                   <option value="QRIS">QRIS</option>
                   <option value="Tunai">Tunai</option>
@@ -8714,112 +9200,110 @@
           </div>
 
           <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
-            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 font-bold text-slate-600 hover:bg-slate-50">Batal</button>
-            <button type="submit" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm">Simpan Perpanjangan & Pembayaran</button>
+            <button
+              type="button"
+              onclick="closeModal()"
+              class="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl shadow-sm flex items-center gap-1.5"
+            >
+              <i data-lucide="check-circle-2" class="w-4 h-4"></i> Simpan Perpanjangan
+            </button>
           </div>
         </form>
       `);
     }
 
-    function recalcExtendAmount(basePrice) {
-      const sel = document.getElementById('ext-duration');
-      const amtInput = document.getElementById('ext-pay-amount');
-      if (!sel || !amtInput) return;
-      const mult = Number(sel.options[sel.selectedIndex].getAttribute('data-mult')) || 1;
-      amtInput.value = basePrice * mult;
+    function syncExtendEndDate(baseEndYMD, basePrice = 0) {
+      const durEl = document.getElementById('f-extend-duration');
+      const endEl = document.getElementById('f-extend-end-date');
+      const amtEl = document.getElementById('f-extend-amount');
+      if (!durEl || !endEl) return;
+      endEl.value = computeEndDateYMD(baseEndYMD, durEl.value);
+      if (amtEl && basePrice > 0) {
+        const mult = Number(durEl.options[durEl.selectedIndex].getAttribute('data-mult')) || 1;
+        amtEl.value = basePrice * mult;
+      }
     }
 
-    function saveExtendContract(e, tenantId) {
+    function handleExtendContractSubmit(e, tenantId) {
       e.preventDefault();
       if (!requireAdmin()) return;
 
       const tenant = appData.tenants.find((t) => t.id === tenantId);
       if (!tenant) return;
 
-      const startDate = document.getElementById('ext-start-date').value;
-      const duration = document.getElementById('ext-duration').value;
-      const payAmount = Number(document.getElementById('ext-pay-amount').value) || 0;
-      const payDate = document.getElementById('ext-pay-date').value;
-      const payStatus = document.getElementById('ext-pay-status').value;
-      const payMethod = document.getElementById('ext-pay-method').value;
+      const modeEl = document.querySelector('input[name="extendMode"]:checked');
+      const mode = modeEl ? modeEl.value : 'update_existing';
+      const extraDuration = document.getElementById('f-extend-duration').value;
+      const newEndDate = formatDateYMD(document.getElementById('f-extend-end-date').value);
+      const recordTx = document.getElementById('f-extend-record-tx').checked;
+      const amount = Number(document.getElementById('f-extend-amount').value) || 0;
+      const payStatus = document.getElementById('f-extend-pay-status').value;
+      const method = document.getElementById('f-extend-method').value;
 
-      const applyExtensionToTenant = (person) => {
-        person.checkIn = startDate;
-        person.duration = duration;
-        person.contractStatus = 'Ditandatangani';
-        if (!person.extensionHistory) person.extensionHistory = [];
-        person.extensionHistory.push({
-          extendedAt: TODAY,
-          startDate,
-          duration,
-          amount: payAmount,
-          paidDate: payStatus === 'Belum Bayar' ? '' : payDate,
-          status: payStatus,
-          method: payMethod
+      try {
+        const updatedContract = executeContractExtensionScenarioC({
+          tenantId: tenant.id,
+          roomNumber: tenant.roomNumber,
+          newEndDate,
+          extraDuration,
+          mode
         });
-      };
 
-      // 1. Perbarui masa kontrak penghuni utama
-      applyExtensionToTenant(tenant);
+        const activeNames = appData.contractTenants
+          .filter((pt) => pt.id_kontrak === updatedContract.id_kontrak && pt.status === 'AKTIF')
+          .map((pt) => pt.tenantName)
+          .join(' & ');
 
-      // 1b. Sinkronisasi penghuni lain yang masih aktif sekamar (belum check-out)
-      const roomNum = tenant.roomNumber;
-      const syncedRoommates = [];
-      if (roomNum && roomNum !== '-' && isActiveRoomOccupant(tenant, roomNum)) {
-        appData.tenants.forEach((other) => {
-          if (other.id !== tenant.id && isActiveRoomOccupant(other, roomNum)) {
-            applyExtensionToTenant(other);
-            syncedRoommates.push(other.name);
+        if (recordTx) {
+          const paidVal = payStatus === 'Belum Bayar' ? 0 : amount;
+          const totalBill = Math.max(amount, Number(updatedContract.rentPrice) || amount);
+
+          appData.invoices.unshift({
+            id: `INV-KOS-${Date.now().toString().slice(-6)}`,
+            tenantName: activeNames || tenant.name,
+            phone: tenant.phone && tenant.phone !== '-' ? tenant.phone : '6281234567890',
+            roomNumber: updatedContract.roomNumber,
+            period: `Perpanjangan ${updatedContract.id_kontrak} (${extraDuration} s/d ${updatedContract.tanggal_berakhir})`,
+            dueDate: TODAY,
+            paidDate: paidVal > 0 ? TODAY : '',
+            amount: totalBill,
+            paidAmount: paidVal,
+            status: payStatus,
+            method: paidVal > 0 ? method : '-'
+          });
+
+          if (paidVal > 0) {
+            appData.transactions.unshift({
+              id: `TRX-${Date.now().toString().slice(-5)}`,
+              date: TODAY,
+              unit: 'Kos',
+              budget: 'Kos',
+              type: 'Pemasukan',
+              category: 'Pendapatan Sewa Kos',
+              account: 'Pendapatan Sewa Kos',
+              description: `Perpanjangan Sewa Kamar ${updatedContract.roomNumber} (${updatedContract.id_kontrak} s/d ${updatedContract.tanggal_berakhir}) - ${activeNames || tenant.name}`,
+              amount: paidVal,
+              paymentMethod: method
+            });
           }
-        });
-      }
+        }
 
-      const displayNames = [tenant.name, ...syncedRoommates].join(' & ');
-
-      // 2. Buat catatan di Tagihan & Pembayaran Sewa Kos
-      const paidVal = payStatus === 'Belum Bayar' ? 0 : payAmount;
-      const totalBill = Math.max(payAmount, Number(tenant.rentPrice) || payAmount);
-      const invId = `INV-KOS-${Date.now().toString().slice(-6)}`;
-
-      appData.invoices.unshift({
-        id: invId,
-        tenantName: displayNames,
-        phone: tenant.phone && tenant.phone !== '-' ? tenant.phone : '6281234567890',
-        roomNumber: tenant.roomNumber,
-        period: `Perpanjangan (${duration} mulai ${formatDateDDMMYY(startDate)})`,
-        dueDate: startDate,
-        paidDate: paidVal > 0 ? payDate : '',
-        amount: totalBill,
-        paidAmount: paidVal,
-        status: payStatus,
-        method: paidVal > 0 ? payMethod : '-'
-      });
-
-      // 3. Jika ada nominal pembayaran (> 0), otomatis catat ke Buku Kas Pemasukan Kos
-      if (paidVal > 0) {
-        appData.transactions.unshift({
-          id: `TRX-${Date.now().toString().slice(-5)}`,
-          date: payDate,
-          unit: 'Kos',
-          budget: 'Kos',
-          type: 'Pemasukan',
-          category: 'Pendapatan Sewa Kos',
-          account: 'Pendapatan Sewa Kos',
-          description: `Perpanjangan Kontrak Kamar ${tenant.roomNumber} (${displayNames}) - ${duration}`,
-          amount: paidVal,
-          paymentMethod: payMethod
-        });
-      }
-
-      saveData();
-      closeModal();
-      renderApp();
-      if (syncedRoommates.length > 0) {
+        saveData();
+        closeModal();
+        renderApp();
         showToast(
-          `Kontrak ${tenant.name} diperpanjang (${duration}) & otomatis menyamakan ${syncedRoommates.join(', ')} di Kamar ${roomNum}!`
+          `Kontrak ${updatedContract.id_kontrak} (Kamar ${updatedContract.roomNumber}) diperpanjang s/d ${updatedContract.tanggal_berakhir}!`,
+          'success'
         );
-      } else {
-        showToast(`Kontrak ${tenant.name} berhasil diperpanjang (${duration})!`);
+      } catch (err) {
+        console.error(err);
+        showToast(err.message || 'Gagal memproses perpanjangan kontrak.', 'error');
       }
     }
 
@@ -8985,6 +9469,27 @@
               }
             : t
         );
+        const editedTenant = appData.tenants.find((t) => t.id === tenantId);
+        const activeContract = getActiveContractForTenant(editedTenant);
+        if (activeContract) {
+          activeContract.roomNumber = String(roomNumber).trim();
+          activeContract.tanggal_mulai = formatDateYMD(checkIn);
+          activeContract.duration = duration;
+          activeContract.rentPrice = Number(rentPrice) || activeContract.rentPrice;
+          activeContract.tanggal_berakhir = computeEndDateYMD(activeContract.tanggal_mulai, duration, rentPeriodType);
+          appData.contractTenants
+            .filter((pt) => pt.id_kontrak === activeContract.id_kontrak && pt.status === 'AKTIF')
+            .forEach((pt) => {
+              const member = appData.tenants.find((m) => m.id === pt.tenantId);
+              if (member) {
+                member.roomNumber = activeContract.roomNumber;
+                member.checkIn = activeContract.tanggal_mulai;
+                member.duration = activeContract.duration;
+                member.rentPrice = activeContract.rentPrice;
+                member.contractEndDate = activeContract.tanggal_berakhir;
+              }
+            });
+        }
         showToast(`Kontrak Kamar ${roomNumber} (${occ.name.trim()}) berhasil diperbarui.`);
       } else {
         const payEl = document.getElementById('f-chk-pay');
@@ -9024,6 +9529,7 @@
         }
 
         const savedNames = [];
+        const checkedInTenantIds = [];
 
         checkInOccupants.forEach((occ, idx) => {
           const cleanName = occ.name.trim();
@@ -9033,6 +9539,7 @@
           savedNames.push(cleanName);
 
           if (occ.selectedId) {
+            checkedInTenantIds.push(occ.selectedId);
             appData.tenants = appData.tenants.map((t) =>
               t.id === occ.selectedId
                 ? {
@@ -9044,14 +9551,16 @@
                     roomNumber,
                     rentPeriodType,
                     rentPrice,
-                    checkIn,
+                    checkIn: formatDateYMD(checkIn),
                     duration,
-                    contractStatus
+                    contractStatus,
+                    checkedOut: false
                   }
                 : t
             );
           } else {
             const newId = 'P-' + (Date.now() + idx).toString().slice(-5);
+            checkedInTenantIds.push(newId);
             appData.tenants.unshift({
               id: newId,
               name: cleanName,
@@ -9065,11 +9574,21 @@
               roomNumber,
               rentPeriodType,
               rentPrice,
-              checkIn,
+              checkIn: formatDateYMD(checkIn),
               duration,
-              contractStatus
+              contractStatus,
+              checkedOut: false
             });
           }
+        });
+
+        // Skenario A: Buat/hubungkan baris Kontrak_Kamar & Penghuni_Kontrak (status 'AKTIF', format YYYY-MM-DD)
+        executeCheckInScenarioA({
+          roomNumber,
+          tenantIds: checkedInTenantIds,
+          checkInDate: formatDateYMD(checkIn),
+          duration,
+          rentPrice
         });
 
         const primaryOcc = checkInOccupants[0];
@@ -9273,26 +9792,14 @@
 
     function checkoutTenant(tenantId) {
       if (!requireAdmin()) return;
-      const t = appData.tenants.find((x) => x.id === tenantId);
-      if (!t) return;
-      const prevRoom = t.roomNumber;
-      appData.tenants = appData.tenants.filter((x) => x.id !== tenantId);
-
-      if (prevRoom && prevRoom !== '-') {
-        const remainingActive = appData.tenants.filter((x) => isActiveRoomOccupant(x, prevRoom));
-        if (remainingActive.length === 0) {
-          appData.rooms = appData.rooms.map((r) =>
-            String(r.number) === String(prevRoom) ? { ...r, status: 'Kosong', tenantId: null } : r
-          );
-        }
-      }
+      const res = executePartialCheckOutScenarioB(tenantId, TODAY);
+      if (!res) return;
 
       saveData();
-      const stillOccupied = prevRoom && prevRoom !== '-' && appData.tenants.some((x) => isActiveRoomOccupant(x, prevRoom));
       showToast(
-        stillOccupied
-          ? `Penghuni ${t.name} telah check-out dari Kamar ${prevRoom}.`
-          : `Penghuni ${t.name} telah check-out. Kamar ${prevRoom} kembali Kosong.`
+        res.stillOccupied
+          ? `Penghuni ${res.tenant.name} telah check-out dari Kamar ${res.prevRoom}. Penghuni aktif lain tetap berjalan.`
+          : `Penghuni ${res.tenant.name} telah check-out. Kamar ${res.prevRoom} kembali Kosong.`
       );
       renderApp();
     }
